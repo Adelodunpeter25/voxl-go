@@ -1,0 +1,48 @@
+name: Build libs (darwin arm64)
+
+# Separate from build-libs.yml: GitHub's hosted macos-15 arm64 runner is often
+# unavailable, and a stuck job would block all the other libraries from being shipped.
+# This uploads (and commits) libvoxl.dylib when a runner is acquired.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['libs/**', '**.md']
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: brew install cmake nasm pkg-config esbuild
+      - run: scripts/build-deps.sh "$PWD/deps"
+      - name: Build
+        env:
+          PKG_CONFIG_PATH: ${{ github.workspace }}/deps/lib/pkgconfig
+          PKG_CONFIG_ALL_STATIC: '1'
+          RUSTFLAGS: -L native=${{ github.workspace }}/deps/lib
+        run: cargo build --release --lib --locked --no-default-features
+      - name: Collect
+        run: |
+          d=libs/aarch64-apple-darwin; mkdir -p $d
+          cp target/release/libvoxl.dylib $d/
+          strip -x $d/libvoxl.dylib
+          install_name_tool -id @rpath/libvoxl.dylib $d/libvoxl.dylib
+          otool -L $d/libvoxl.dylib
+          if otool -L $d/libvoxl.dylib | grep -E '/opt/homebrew|/usr/local|x264|opus'; then echo "::error::links a non-system dylib"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: libs-aarch64-apple-darwin, path: libs/aarch64-apple-darwin }
+      - name: Commit library
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git fetch origin main
+          git checkout -B arm64-lib FETCH_HEAD
+          git add -f libs/aarch64-apple-darwin
+          git commit -m "Update arm64 darwin lib" || exit 0
+          git push origin arm64-lib:main
