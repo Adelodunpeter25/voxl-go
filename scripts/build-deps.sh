@@ -4,13 +4,20 @@
 # Usage: scripts/build-deps.sh <prefix>
 set -eu
 PREFIX=$(mkdir -p "$1" && cd "$1" && pwd)
+PATCHES=$PWD
 SRC=$(mktemp -d)
 JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 export CFLAGS="-fPIC -O2" CXXFLAGS="-fPIC -O2"
 
-# x264: the stable branch (this repo's patches/x264 are for the nix build and are not applied).
-git clone --depth 1 -b stable https://code.videolan.org/videolan/x264.git "$SRC/x264"
-(cd "$SRC/x264" && ./configure --prefix="$PREFIX" --enable-static --enable-pic --disable-cli --disable-opencl \
+# x264: pinned so the prebuilt libs are reproducible. The six patches in patches/x264 are
+# the same ones x264.nix applies; they skip work on macroblocks voxl's damage map marks
+# unchanged, and the output is bit-for-bit the stock bitstream.
+X264_REV=31e19f92f00c7003fa115047ce50978bc98c3a0d
+# The official host is sometimes unreachable; this GitHub mirror carries the same commits.
+git clone https://github.com/mirror/x264.git "$SRC/x264"
+(cd "$SRC/x264" && git checkout -q "$X264_REV" \
+  && for p in "$PATCHES"/patches/x264/*.patch; do git apply "$p"; done \
+  && ./configure --prefix="$PREFIX" --enable-static --enable-pic --disable-cli --disable-opencl \
   && make -j"$JOBS" && make install)
 
 git clone --depth 1 -b v1.5.2 https://github.com/xiph/opus.git "$SRC/opus"

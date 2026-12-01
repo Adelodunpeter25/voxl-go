@@ -38,6 +38,9 @@ pub struct VoxlConfig {
 
 pub type VoxlFrameCallback =
     extern "C" fn(data: *const u8, len: usize, kind: u32, user_data: *mut c_void);
+/// UTF-8 text copied on the desktop. `data` may not be NUL-terminated.
+pub type VoxlClipboardCallback =
+    extern "C" fn(data: *const u8, len: usize, user_data: *mut c_void);
 
 pub struct VoxlSession {
     cfg: crate::video::VideoConfig,
@@ -48,6 +51,7 @@ pub struct VoxlSession {
     client: parking_lot::Mutex<Option<u64>>,
     pump: parking_lot::Mutex<Option<std::thread::JoinHandle<()>>>,
     buttons: AtomicU32,
+    clipboard: parking_lot::Mutex<Option<crate::desktop::ClipboardHandle>>,
 }
 
 struct UserData(*mut c_void);
@@ -94,6 +98,7 @@ pub unsafe extern "C" fn voxl_session_create(config: *const VoxlConfig) -> *mut 
         client: parking_lot::Mutex::new(None),
         pump: parking_lot::Mutex::new(None),
         buttons: AtomicU32::new(0),
+        clipboard: parking_lot::Mutex::new(None),
     }))
 }
 
@@ -103,6 +108,7 @@ pub unsafe extern "C" fn voxl_session_create(config: *const VoxlConfig) -> *mut 
 pub unsafe extern "C" fn voxl_session_start(
     session: *mut VoxlSession,
     callback: Option<VoxlFrameCallback>,
+    clipboard: Option<VoxlClipboardCallback>,
     user_data: *mut c_void,
 ) -> i32 {
     let (Some(s), Some(cb)) = (session.as_ref(), callback) else {
@@ -125,11 +131,11 @@ pub unsafe extern "C" fn voxl_session_start(
         return VOXL_ERR_INIT;
     }
     let mode = crate::desktop::ClipboardMode {
-        to_server: false,
-        to_client: false,
+        to_server: true,
+        to_client: clipboard.is_some(),
     };
-    let clipboard = crate::desktop::spawn(display.clone(), s.hub.clone(), mode).ok();
-    match crate::input::spawn(display, clipboard, 180.0) {
+    let handle = crate::desktop::spawn(display.clone(), s.hub.clone(), mode).ok();
+    match crate::input::spawn(display, handle.clone(), 180.0) {
         Ok(tx) => *s.hub.input.lock() = Some(tx),
         Err(e) => log::error!("input init failed: {e}"),
     }
@@ -140,6 +146,7 @@ pub unsafe extern "C" fn voxl_session_start(
     s.hub.wake();
     let stop = s.stop.clone();
     let ud = UserData(user_data);
+    *s.clipboard.lock() = handle;
     let mut rx = rx;
     *s.pump.lock() = std::thread::Builder::new()
         .name("voxl-ffi".into())
@@ -148,7 +155,20 @@ pub unsafe extern "C" fn voxl_session_start(
             while !stop.load(Ordering::Relaxed) {
                 match rx.try_recv() {
                     Ok(Out::Bin(b)) => cb(b.as_ptr(), b.len(), VOXL_FRAME_VIDEO, ud.0),
-                    Ok(Out::Text(t)) => cb(t.as_ptr(), t.len(), VOXL_FRAME_TEXT, ud.0),
+                    Ok(Out::Text(t)) => {
+                        // desktop.rs broadcasts desktop copies as {"t":"clip","d":"..."}.
+                        if t.starts_with("{\"t\":\"clip\"") {
+                            if let (Some(clip), Some(d)) = (
+                                clipboard,
+                                serde_json::from_str::<serde_json::Value>(&t)
+                                    .ok()
+                                    .and_then(|v| v.get("d").and_then(|d| d.as_str()).map(str::to_string)),
+                            ) {
+                                clip(d.as_ptr(), d.len(), ud.0);
+                            }
+                        }
+                        cb(t.as_ptr(), t.len(), VOXL_FRAME_TEXT, ud.0)
+                    }
                     Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
                         std::thread::sleep(Duration::from_millis(1))
                     }
@@ -272,6 +292,31 @@ pub unsafe extern "C" fn voxl_session_resize(
     );
     *s.hub.resize_req.lock() = (want != cur).then_some(want);
     s.hub.wake();
+    VOXL_OK
+}
+
+/// Copies UTF-8 text to the desktop clipboard (the source is `len` bytes, not necessarily
+/// NUL-terminated). Returns VOXL_ERR_STATE if clipboard injection failed to start.
+#[no_mangle]
+pub unsafe extern "C" fn voxl_session_set_clipboard(
+    session: *mut VoxlSession,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    let Some(s) = session.as_ref() else {
+        return VOXL_ERR_ARG;
+    };
+    let Some(handle) = s.clipboard.lock().clone() else {
+        return VOXL_ERR_STATE;
+    };
+    if data.is_null() && len != 0 {
+        return VOXL_ERR_ARG;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return VOXL_ERR_ARG;
+    };
+    handle.set_blocking(crate::desktop::ClipContent::Text(text.to_string()));
     VOXL_OK
 }
 

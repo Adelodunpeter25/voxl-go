@@ -29,9 +29,13 @@ typedef struct VoxlConfig {
 } VoxlConfig;
 
 typedef void (*VoxlFrameCallback)(const uint8_t *data, size_t len, uint32_t kind, void *user_data);
+/* UTF-8 text copied on the desktop (not NUL-terminated). */
+typedef void (*VoxlClipboardCallback)(const uint8_t *data, size_t len, void *user_data);
 
 VoxlSession *voxl_session_create(const VoxlConfig *config);
-int32_t voxl_session_start(VoxlSession *s, VoxlFrameCallback cb, void *user_data);
+int32_t voxl_session_start(VoxlSession *s, VoxlFrameCallback cb,
+                           VoxlClipboardCallback clip_cb, void *user_data);
+int32_t voxl_session_set_clipboard(VoxlSession *s, const uint8_t *data, size_t len);
 int32_t voxl_session_stop(VoxlSession *s);
 int32_t voxl_session_send_mouse(VoxlSession *s, int32_t x, int32_t y, uint32_t button_mask, int32_t wheel);
 int32_t voxl_session_send_key(VoxlSession *s, uint32_t keysym, int32_t down);

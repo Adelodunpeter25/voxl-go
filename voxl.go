@@ -6,11 +6,15 @@ package voxl
 #include "voxl.h"
 
 extern void goFrame(uint8_t *data, size_t len, uint32_t kind, void *user);
+extern void goClipboard(uint8_t *data, size_t len, void *user);
 static void frame_trampoline(const uint8_t *d, size_t n, uint32_t k, void *u) {
 	goFrame((uint8_t *)d, n, k, u);
 }
+static void clip_trampoline(const uint8_t *d, size_t n, void *u) {
+	goClipboard((uint8_t *)d, n, u);
+}
 static int32_t start(VoxlSession *s, uintptr_t h) {
-	return voxl_session_start(s, frame_trampoline, (void *)h);
+	return voxl_session_start(s, frame_trampoline, clip_trampoline, (void *)h);
 }
 */
 import "C"
@@ -41,6 +45,15 @@ type Config struct {
 
 // FrameHandler receives each frame; data is only valid during the call.
 type FrameHandler func(kind uint32, data []byte)
+
+// ClipboardHandler receives UTF-8 text copied on the desktop; data is only valid during
+// the call. The C API only sends text; PNG images aren't exposed yet.
+type ClipboardHandler func(data string)
+
+type handlers struct {
+	frame     FrameHandler
+	clipboard ClipboardHandler
+}
 
 type Session struct {
 	mu     sync.Mutex
@@ -87,17 +100,28 @@ func NewSession(cfg Config) (*Session, error) {
 //export goFrame
 func goFrame(data *C.uint8_t, n C.size_t, kind C.uint32_t, user unsafe.Pointer) {
 	h := cgo.Handle(uintptr(user))
-	fn := h.Value().(FrameHandler)
-	fn(uint32(kind), unsafe.Slice((*byte)(unsafe.Pointer(data)), int(n)))
+	fn := h.Value().(handlers)
+	if fn.frame != nil {
+		fn.frame(uint32(kind), unsafe.Slice((*byte)(unsafe.Pointer(data)), int(n)))
+	}
 }
 
-func (s *Session) Start(fn FrameHandler) error {
+//export goClipboard
+func goClipboard(data *C.uint8_t, n C.size_t, user unsafe.Pointer) {
+	h := cgo.Handle(uintptr(user))
+	fn := h.Value().(handlers)
+	if fn.clipboard != nil {
+		fn.clipboard(string(unsafe.Slice((*byte)(unsafe.Pointer(data)), int(n))))
+	}
+}
+
+func (s *Session) Start(fn FrameHandler, clip ClipboardHandler) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.p == nil {
 		return errors.New("voxl: session destroyed")
 	}
-	s.handle = cgo.NewHandle(fn)
+	s.handle = cgo.NewHandle(handlers{frame: fn, clipboard: clip})
 	if err := rc(C.start(s.p, C.uintptr_t(s.handle))); err != nil {
 		s.handle.Delete()
 		s.handle = 0
@@ -129,6 +153,16 @@ func (s *Session) SendKey(keysym uint32, down bool) error {
 
 func (s *Session) Resize(w, h uint32) error {
 	return rc(C.voxl_session_resize(s.p, C.uint32_t(w), C.uint32_t(h)))
+}
+
+// SetClipboard copies UTF-8 text to the desktop clipboard.
+func (s *Session) SetClipboard(text string) error {
+	b := []byte(text)
+	var p *C.uint8_t
+	if len(b) != 0 {
+		p = (*C.uint8_t)(unsafe.Pointer(&b[0]))
+	}
+	return rc(C.voxl_session_set_clipboard(s.p, p, C.size_t(len(b))))
 }
 
 // Close stops and frees the session.
