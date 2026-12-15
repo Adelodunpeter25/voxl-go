@@ -2,6 +2,16 @@
 
 [![crates.io](https://img.shields.io/crates/v/voxl-server.svg)](https://crates.io/crates/voxl-server)
 
+<p>
+ <a href="https://www.star-history.com/tembo/voxl">
+  <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=tembo/voxl&type=trending&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=tembo/voxl&type=trending" />
+   <img alt="GitHub Trending Repository of the Day" src="https://api.star-history.com/badge?repo=tembo/voxl&type=trending" />
+  </picture>
+ </a>
+</p>
+
 Low-latency desktop streaming for the browser, written in Rust. voxl streams an X11
 display, a Mac's screen or a Windows desktop as H.264 over a WebSocket to a small web
 client that decodes with WebCodecs, with input, clipboard, audio, microphone, file and
@@ -13,6 +23,9 @@ folder transfer and dynamic resolution.
 cargo install voxl-server   # needs x264, libyuv, Opus, PulseAudio and esbuild (see Usage)
 DISPLAY=:1 voxl             # streams display :1 and prints a link that signs you in
 ```
+
+With Nix on x86_64 Linux, `DISPLAY=:1 nix run github:tembo/voxl` builds and runs it in
+one step (see [Usage](#usage)).
 
 Open the link it prints. On a Mac or a Windows PC, `voxl` streams that machine's own
 screen instead; see [macOS](#macos) and [Windows](#windows).
@@ -110,6 +123,17 @@ libraries on your system (the crate is `voxl-server`, the binary is `voxl`):
 cargo install voxl-server
 ```
 
+Or with Nix (flakes, x86_64 Linux), which builds `default.nix`, patched x264 included:
+
+```sh
+nix run github:tembo/voxl -- --port=6901   # build and run
+nix profile install github:tembo/voxl      # or install it
+nix build github:tembo/voxl#xvfb           # the patched Xvfb (see below)
+```
+
+On NixOS, the flake's `overlays.default` adds `voxl` and `voxl-xvfb` to your nixpkgs, and
+`nix develop` in a checkout gives the same build shell as `nix-shell`, with Rust.
+
 Run it against an X display, then open the link it prints (`?stats` adds an FPS
 overlay):
 
@@ -119,8 +143,8 @@ DISPLAY=:1 ./target/release/voxl --port=6901
 ```
 
 Start Xvfb with `-shmem` for zero-copy capture, and use the patched Xvfb
-(`nix-build -E 'with import <nixpkgs> {}; callPackage ./xvfb.nix {}'`) for smooth
-scrolling. voxl accepts selkies' command-line flags; other selkies flags are ignored.
+(`nix build .#xvfb`, or `nix-build -E 'with import <nixpkgs> {}; callPackage ./xvfb.nix {}'`)
+for smooth scrolling. voxl accepts selkies' command-line flags; other selkies flags are ignored.
 `voxl --help` lists every flag with its default, and `voxl --version` prints the version.
 
 | Flag                                                           | Default                            |                                                                                                                   |
